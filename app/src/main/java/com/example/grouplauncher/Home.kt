@@ -138,6 +138,22 @@ fun HomeScreen(s: LauncherState, apps: Map<String, AppInfo>) {
                 var total = 0f
                 detectVerticalDragGestures(
                     onDragStart = { total = 0f },
+                    onDragEnd = { if (total < -100f) s.drawerOpen = true },
+                    onVerticalDrag = { _, dy -> total += dy },
+                )
+            }
+            .pointerInput(apps) { detectTapGestures(onTap = { o -> appAt(o)?.let { launch(ctx, it) } }) }
+            .pointerInput(apps) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { o ->
+                        pos = o
+                        moved = 0f
+                        val a = appAt(o)
+                        if (a != null) drag = a to s.home[pager.currentPage].id
+                        else if (slotAt(pager.currentPage, o) != null) opt = "empty"
+                        Unit
+                    },
+                    onDrag = { c, d -> c.consume(); pos += d; moved += d.getDistance() },
                     onDragEnd = {
                         val d = drag
                         if (d != null) {
