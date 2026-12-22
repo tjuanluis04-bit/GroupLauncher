@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.content.ComponentName
 import android.content.Context
 import android.content.IntentFilter
 import android.content.pm.LauncherApps
@@ -84,7 +85,7 @@ object NewTracker {
 
 object WidgetBridge {
     lateinit var host: AppWidgetHost
-    var add: (AppWidgetProviderInfo, String) -> Unit = { _, _ -> }
+    var add: (AppWidgetProviderInfo, String, String?) -> Unit = { _, _, _ -> }
 }
 
 class WGroup(val pkg: String, val name: String, val icon: ImageBitmap?, val items: List<AppWidgetProviderInfo>)
@@ -151,11 +152,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var awm: AppWidgetManager
     private var pendingId = -1
     private var pendingPage = ""
+    private var pendingOld: String? = null
 
     @Suppress("DEPRECATION")
-    private fun startAddWidget(info: AppWidgetProviderInfo, pageId: String) {
+    private fun startAddWidget(info: AppWidgetProviderInfo, pageId: String, old: String?) {
         val id = host.allocateAppWidgetId()
-        pendingId = id; pendingPage = pageId
+        pendingId = id; pendingPage = pageId; pendingOld = old
         if (awm.bindAppWidgetIdIfAllowed(id, info.provider)) configureOrAdd(info, id)
         else startActivityForResult(
             Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
@@ -170,7 +172,11 @@ class MainActivity : ComponentActivity() {
 
     private fun finishAdd(info: AppWidgetProviderInfo, id: Int) {
         val dp = (info.minHeight / resources.displayMetrics.density).toInt().coerceIn(80, 420)
-        state.addWidget(pendingPage, "$id:$dp")
+        val old = pendingOld
+        if (old == null) state.addWidget(pendingPage, "$id:$dp")
+        else old.split("|").let { x ->
+            state.upd(pendingPage) { p -> p.copy(widgets = p.widgets.map { if (it == old) "$id:${x[2]}:${x[3]}" else it }) }
+        }
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
@@ -195,7 +201,7 @@ class MainActivity : ComponentActivity() {
         WidgetBridge.add = this::startAddWidget
         registerReceiver(pkgReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED); addDataScheme("package")
+            addAction(Intent.ACTION_PACKAGE_REPLACED); addAction(Intent.ACTION_PACKAGE_CHANGED); addDataScheme("package")
         })
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8))) {
@@ -225,7 +231,8 @@ class MainActivity : ComponentActivity() {
         val ds = synchronized(dirty) { dirty.toSet().also { dirty.clear() } }
         val out = LinkedHashMap<String, AppInfo>()
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).forEach {
+        if (prev.isNotEmpty() && ds.isEmpty()) out.putAll(prev.filterKeys { !it.startsWith("sc:") }) // nada cambió
+        else packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).forEach {
             val p = it.activityInfo.packageName
             if (p == packageName || p in out) return@forEach
             out[p] = prev[p]?.takeIf { _ -> p !in ds } ?: AppInfo(
@@ -319,13 +326,18 @@ fun HomeGrid(pg: Group, s: LauncherState, apps: Map<String, AppInfo>) {
                         list.getOrNull(r * pg.cols + c)?.let { a ->
                             Cell(a, pg.size, { p -> s.upd(pg.id) { it.copy(apps = it.apps - p) } }, null,
                                 { p, d -> s.upd(pg.id) { it.copy(apps = it.apps.moved(p, d)) } }, null,
-                                onDrop = { p, dc, dr ->
+                                onDrop = { p, dx, dy ->
                                     val vis = list.map { it.pkg }
                                     val from = vis.indexOf(p)
-                                    val to = (from + dc + dr * pg.cols).coerceIn(0, vis.size - 1)
-                                    if (from >= 0 && to != from) {
-                                        val v = vis.toMutableList().also { it.removeAt(from); it.add(to, p) }
-                                        s.upd(pg.id) { q -> q.copy(apps = v + q.apps.filter { it !in v }) }
+                                    val x = from % pg.cols + 0.5f + dx
+                                    val page = s.home.indexOfFirst { it.id == pg.id }
+                                    if (from >= 0) {
+                                        if (x < 0.25f || x > pg.cols - 0.25f) s.moveToPage(p, page, if (x < 0.25f) page - 1 else page + 1)
+                                        else {
+                                            val to = (from + Math.round(dx) + Math.round(dy) * pg.cols).coerceIn(0, vis.size - 1)
+                                            val v = vis.toMutableList().also { it.removeAt(from); it.add(to, p) }
+                                            s.upd(pg.id) { q -> q.copy(apps = v + q.apps.filter { it !in v }) }
+                                        }
                                     }
                                 })
                         }
@@ -338,6 +350,7 @@ fun HomeGrid(pg: Group, s: LauncherState, apps: Map<String, AppInfo>) {
 
 @Composable
 fun WidgetView(entry: String, pg: Group, s: LauncherState) {
+    if (entry.startsWith("p|")) { PendingWidget(entry, pg, s); return }
     val ctx = LocalContext.current
     val parts = entry.split(":")
     val id = parts[0].toIntOrNull() ?: return
@@ -376,6 +389,21 @@ fun WidgetView(entry: String, pg: Group, s: LauncherState) {
             update = { v -> v.updateAppWidgetSize(null, w, h, w, h) },
             modifier = Modifier.width(w.dp).height(h.dp),
         )
+    }
+}
+
+@Composable
+fun PendingWidget(entry: String, pg: Group, s: LauncherState) {
+    val ctx = LocalContext.current
+    val info = remember(entry) {
+        val cn = ComponentName.unflattenFromString(entry.split("|")[1])
+        AppWidgetManager.getInstance(ctx).installedProviders.find { it.provider == cn }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton({ if (info != null) WidgetBridge.add(info, pg.id, entry) }, Modifier.weight(1f)) {
+            Text(if (info != null) "↻ Restaurar widget: ${info.loadLabel(ctx.packageManager)}" else "Instala la app del widget para restaurarlo")
+        }
+        MiniBtn(Icons.Default.Close) { s.upd(pg.id) { it.copy(widgets = it.widgets - entry) } }
     }
 }
 
@@ -436,7 +464,7 @@ fun WidgetRow(w: AppWidgetProviderInfo, pageId: String, close: () -> Unit) {
             }.getOrNull()
         }
     }
-    Row(Modifier.fillMaxWidth().clickable { WidgetBridge.add(w, pageId); close() }.padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
+    Row(Modifier.fillMaxWidth().clickable { WidgetBridge.add(w, pageId, null); close() }.padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) { pv?.let { Image(it, null, Modifier.fillMaxSize()) } }
         Spacer(Modifier.width(12.dp))
@@ -449,16 +477,20 @@ fun WidgetRow(w: AppWidgetProviderInfo, pageId: String, close: () -> Unit) {
 fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
     val ctx = LocalContext.current
     var confirmImport by remember { mutableStateOf(false) }
+    var lost by remember { mutableStateOf(emptyList<String>()) }
+    var opened by remember { mutableStateOf<String?>(null) }
     val exp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
-            val ok = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(s.exportJson().toByteArray()) } }.isSuccess
+            val ok = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(s.exportJson(apps.values.filter { a -> a.pkg.startsWith("sc:") }.associate { a -> a.pkg to a.label }).toByteArray()) } }.isSuccess
             Toast.makeText(ctx, if (ok) "Respaldo guardado" else "No se pudo guardar", Toast.LENGTH_SHORT).show()
         }
     }
     val imp = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val txt = runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrNull()
-            Toast.makeText(ctx, if (txt != null && s.importJson(txt)) "Respaldo importado" else "Archivo no válido", Toast.LENGTH_SHORT).show()
+            val found = txt?.let { s.importJson(it) }
+            if (found != null) { NewTracker.init(ctx); lost = found.filterKeys { it !in apps }.values.toList() }
+            Toast.makeText(ctx, if (found != null) "Respaldo importado" else "Archivo no válido", Toast.LENGTH_SHORT).show()
         }
     }
     var dlg by remember { mutableStateOf<Dlg?>(null) }
@@ -470,6 +502,8 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
     val shown = remember(s.groups, query) {
         if (query.isBlank()) s.groups else s.groups.filter { g -> g.name.contains(query, true) || g.subs.any { it.name.contains(query, true) } }
     }
+    val ordered = remember(shown, s.alpha) { if (s.alpha) shown.sortedBy { it.name.lowercase() } else shown }
+    BackHandler(opened != null && s.view != 0) { opened = null }
     val grouped = remember(s.groups) { s.groups.flatMap { it.apps + it.subs.flatMap { sg -> sg.apps } }.toSet() }
     val seen = NewTracker.seen
     val ungrouped = remember(apps, grouped, query, seen) {
@@ -496,6 +530,8 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
                                 menu = false; ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                             })
                             DropdownMenuItem({ Text(if (s.homeEnabled) "Desactivar pantalla Home" else "Activar pantalla Home") }, { menu = false; s.toggleHome() })
+                            DropdownMenuItem({ Text("Vista: ${listOf("Tarjetas", "Portadas", "Lista")[s.view]} ⇄") }, { menu = false; opened = null; s.pickView((s.view + 1) % 3) })
+                            DropdownMenuItem({ Text(if (s.alpha) "Orden: Alfabético ⇄" else "Orden: Manual ⇄") }, { menu = false; s.toggleAlpha() })
                             DropdownMenuItem({ Text("Exportar respaldo…") }, { menu = false; exp.launch("GroupLauncher-respaldo.json") })
                             DropdownMenuItem({ Text("Importar respaldo…") }, { menu = false; confirmImport = true })
                             DropdownMenuItem({ Text("Launcher predeterminado…") }, { menu = false; openHomeSettings(ctx) })
@@ -521,7 +557,26 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
             } else if (shown.isEmpty() && ungrouped.isEmpty()) item {
                 Text("Sin resultados para “$query”.", color = Color.White.copy(.8f))
             }
-            items(shown, key = { it.id }) { g -> GroupCard(g, s.groups.indexOf(g), s, apps, onDlg = { dlg = it }) }
+            val openG = ordered.find { it.id == opened }
+            if (s.view == 1 && openG == null) items(ordered.chunked(2), key = { it[0].id }) { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    pair.forEach { g -> Cover(g, true, Modifier.weight(1f)) { opened = g.id } }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            else if (s.view == 1 && openG != null) item {
+                Column {
+                    TextButton({ opened = null }) { Text("← Portadas") }
+                    GroupCard(openG, s.groups.indexOf(openG), s, apps, onDlg = { dlg = it })
+                }
+            }
+            else if (s.view == 2) items(ordered, key = { it.id }) { g ->
+                Column {
+                    Cover(g, false, Modifier.fillMaxWidth()) { opened = if (opened == g.id) null else g.id }
+                    if (opened == g.id) GroupCard(g, s.groups.indexOf(g), s, apps, onDlg = { dlg = it })
+                }
+            }
+            else items(ordered, key = { it.id }) { g -> GroupCard(g, s.groups.indexOf(g), s, apps, onDlg = { dlg = it }) }
             if (ungrouped.isNotEmpty()) item {
                 val u = s.ung
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xCC000000L or u.color)).padding(14.dp)) {
@@ -543,6 +598,10 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
             }
         }
     }
+    if (lost.isNotEmpty()) AlertDialog(onDismissRequest = { lost = emptyList() },
+        confirmButton = { TextButton({ lost = emptyList() }) { Text("Entendido") } },
+        title = { Text("Atajos por recrear") },
+        text = { Text("Android no permite restaurarlos. Créalos de nuevo desde el navegador:\n• " + lost.joinToString("\n• ")) })
     if (confirmImport) AlertDialog(onDismissRequest = { confirmImport = false },
         title = { Text("Importar respaldo") },
         text = { Text("Se reemplazarán tus grupos, subgrupos y páginas del Home actuales por los del archivo.") },
@@ -559,8 +618,10 @@ fun GroupCard(g: Group, idx: Int, s: LauncherState, apps: Map<String, AppInfo>, 
             Text(g.name, fontSize = 20.sp, color = Color.White, fontFamily = Fonts.get(ctx, g.font),
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (s.edit) {
-                MiniBtn(Icons.Default.KeyboardArrowUp) { s.move(idx, -1) }
-                MiniBtn(Icons.Default.KeyboardArrowDown) { s.move(idx, 1) }
+                if (!s.alpha) {
+                    MiniBtn(Icons.Default.KeyboardArrowUp) { s.move(idx, -1) }
+                    MiniBtn(Icons.Default.KeyboardArrowDown) { s.move(idx, 1) }
+                }
                 MiniBtn(Icons.Default.Settings) { onDlg(Dlg.Settings(g.id)) }
                 MiniBtn(Icons.Default.Edit) { onDlg(Dlg.Rename(g.id, g.name)) }
                 MiniBtn(Icons.Default.Delete) { s.remove(g.id) }
@@ -578,9 +639,9 @@ fun GroupCard(g: Group, idx: Int, s: LauncherState, apps: Map<String, AppInfo>, 
 
 @Composable
 fun SubSection(sub: Group, parent: Group, s: LauncherState, apps: Map<String, AppInfo>, onDlg: (Dlg) -> Unit) {
-    var open by remember { mutableStateOf(true) }
+    val open = sub.id !in s.collapsed
     Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x22FFFFFF)).padding(10.dp)) {
-        Row(Modifier.clickable { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clickable { s.toggleCollapsed(sub.id) }, verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, null, tint = Color.White.copy(.7f))
             Text(sub.name, color = Color.White.copy(.9f), fontSize = 15.sp, modifier = Modifier.weight(1f))
             if (s.edit) {
@@ -644,12 +705,13 @@ fun launch(ctx: Context, pkg: String) {
 @Composable
 fun Cell(
     a: AppInfo, size: Int, onRemove: ((String) -> Unit)?, onAdd: ((String) -> Unit)?, onMove: ((String, Int) -> Unit)?, sel: Sel?,
-    onDrop: ((String, Int, Int) -> Unit)? = null, // Home: mantener y arrastrar para reordenar
+    onDrop: ((String, Float, Float) -> Unit)? = null, // Home: mantener y arrastrar para reordenar
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var off by remember { mutableStateOf(Offset.Zero) }
     var sz by remember { mutableStateOf(IntSize.Zero) }
+    val drop by rememberUpdatedState(onDrop)
     val selecting = sel?.on == true
     val gesture = if (onDrop != null) Modifier.pointerInput(a.pkg) {
         detectDragGesturesAfterLongPress(
@@ -657,7 +719,7 @@ fun Cell(
             onDrag = { c, d -> c.consume(); off += d },
             onDragEnd = {
                 if (off.getDistance() < 16f) menu = true
-                else if (sz.width > 0 && sz.height > 0) onDrop(a.pkg, Math.round(off.x / sz.width), Math.round(off.y / sz.height))
+                else if (sz.width > 0 && sz.height > 0) drop?.invoke(a.pkg, off.x / sz.width, off.y / sz.height)
                 off = Offset.Zero
             },
             onDragCancel = { off = Offset.Zero },
@@ -678,7 +740,7 @@ fun Cell(
                 Modifier.align(Alignment.TopStart).offset((-4).dp, (-4).dp).clip(RoundedCornerShape(50))
                     .background(Color(0xFF2E7D32)).padding(horizontal = 5.dp, vertical = 1.dp),
             ) { Text("NUEVA", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
-            val n = Badges.counts[a.pkg] ?: 0
+            val n by remember(a.pkg) { derivedStateOf { Badges.counts[a.pkg] ?: 0 } }
             if (n > 0) Box(
                 Modifier.align(Alignment.TopEnd).offset(6.dp, (-4).dp).defaultMinSize(18.dp, 18.dp)
                     .clip(CircleShape).background(Color(0xFFE53935)).padding(horizontal = 4.dp),
@@ -829,3 +891,17 @@ fun NameDialog(title: String, init: String, close: () -> Unit, ok: (String) -> U
 fun AddRow(label: String, indent: Int, onClick: () -> Unit) =
     Text(label, fontSize = 17.sp, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
         .padding(start = indent.dp, top = 12.dp, bottom = 12.dp))
+
+/** Portada grande (2 columnas) o fila compacta de un grupo. */
+@Composable
+fun Cover(g: Group, big: Boolean, m: Modifier, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Box(
+        m.height(if (big) 130.dp else 56.dp).clip(RoundedCornerShape(if (big) 24.dp else 16.dp))
+            .background(Color(0xCC000000L or g.color)).clickable(onClick = onClick).padding(horizontal = 16.dp),
+        contentAlignment = if (big) Alignment.Center else Alignment.CenterStart,
+    ) {
+        Text(g.name, color = Color.White, fontSize = if (big) 26.sp else 18.sp, maxLines = 2,
+            textAlign = if (big) TextAlign.Center else TextAlign.Start, fontFamily = Fonts.get(ctx, g.font))
+    }
+}
