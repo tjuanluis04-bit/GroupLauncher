@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,6 +53,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +88,11 @@ object NewTracker {
 }
 
 object WidgetBridge {
+    private val views = HashMap<Int, android.appwidget.AppWidgetHostView>()
+    fun clear() = views.clear()
+    /** Reutiliza la vista del widget en lugar de volver a crearla. */
+    fun view(c: Context, id: Int, info: AppWidgetProviderInfo): android.appwidget.AppWidgetHostView =
+        views.getOrPut(id) { host.createView(c, id, info) }.also { (it.parent as? android.view.ViewGroup)?.removeView(it) }
     lateinit var host: AppWidgetHost
     var add: (AppWidgetProviderInfo, String, String?) -> Unit = { _, _, _ -> }
 }
@@ -113,11 +122,11 @@ fun List<String>.moved(p: String, d: Int): List<String> {
 object Fonts {
     private val all = listOf(
         "Normal" to null, "Pacifico" to "pacifico", "Lobster" to "lobster", "Bebas Neue" to "bebasneue", "Righteous" to "righteous",
-        "Abril Fatface" to "abrilfatface", "Satisfy" to "satisfy", "Marker" to "permanentmarker", "Monoton" to "monoton",
+        "Anton" to "anton", "Satisfy" to "satisfy", "Marker" to "permanentmarker", "Bungee" to "bungee",
         "Dancing" to "dancingscript", "Playfair" to "playfair", "Serif" to "#serif", "Mono" to "#mono", "Cursiva" to "#cursive",
-        "Caveat" to "caveat", "Orbitron" to "orbitron", "Cinzel" to "cinzel", "Great Vibes" to "greatvibes", "Pixel" to "pressstart2p",
-        "Bangers" to "bangers", "Creepster" to "creepster", "Audiowide" to "audiowide", "Sombras" to "shadowsintolight",
-        "Yellowtail" to "yellowtail", "Máquina" to "specialelite", "Cookie" to "cookie", "Chewy" to "chewy", "Black Ops" to "blackopsone",
+        "Caveat" to "caveat", "Orbitron" to "orbitron", "Cinzel" to "cinzel", "Alfa Slab" to "alfaslabone", "Pixel" to "pressstart2p",
+        "Bangers" to "bangers", "Creepster" to "creepster", "Audiowide" to "audiowide", "Russo" to "russoone",
+        "Staatliches" to "staatliches", "Máquina" to "specialelite", "Cookie" to "cookie", "Chewy" to "chewy", "Black Ops" to "blackopsone",
     )
     val names = all.map { it.first }
     private val cache = HashMap<Int, FontFamily>()
@@ -138,7 +147,8 @@ object Fonts {
     }
 }
 
-val Palette = listOf<Long>(0x15171C, 0x1E1B4B, 0x4A1D6B, 0x831843, 0x7F1D1D, 0x78350F, 0x1B4332, 0x134E4A, 0x0C4A6E, 0x374151)
+val Palette = listOf<Long>(0x15171C, 0x1E1B4B, 0x4A1D6B, 0x831843, 0x7F1D1D, 0x78350F, 0x1B4332, 0x134E4A, 0x0C4A6E, 0x374151,
+    0xFACC15, 0xFFFFFF, 0x6495ED, 0x38BDF8, 0x22C55E, 0xF97316, 0xEC4899, 0xDC2626, 0x9333EA, 0x000000)
 
 fun openHomeSettings(ctx: Context) {
     try { ctx.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
@@ -146,7 +156,6 @@ fun openHomeSettings(ctx: Context) {
 }
 
 class MainActivity : ComponentActivity() {
-    private var tick by mutableIntStateOf(0)
     private lateinit var state: LauncherState
     private lateinit var host: AppWidgetHost
     private lateinit var awm: AppWidgetManager
@@ -195,62 +204,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         state = LauncherState.get(this)
         NewTracker.init(this)
-        host = AppWidgetHost(this, 1024)
+        host = WHost(this)
         awm = AppWidgetManager.getInstance(this)
         WidgetBridge.host = host
         WidgetBridge.add = this::startAddWidget
-        registerReceiver(pkgReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED); addAction(Intent.ACTION_PACKAGE_CHANGED); addDataScheme("package")
-        })
+        WidgetBridge.clear()
+        AppRepo.start(this)
+        runCatching { host.startListening() } // una sola vez: volver al launcher no recarga los widgets
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8))) {
-                var apps by remember { mutableStateOf(emptyMap<String, AppInfo>()) }
-                LaunchedEffect(tick) { apps = withContext(Dispatchers.Default) { loadApps(apps) } }
-                App(state, apps)
+                App(state, AppRepo.apps)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); state.drawerOpen = false } // botón Home
-    override fun onResume() { super.onResume(); tick++ }
-    override fun onStart() { super.onStart(); runCatching { host.startListening() } }
-    override fun onDestroy() { super.onDestroy(); runCatching { unregisterReceiver(pkgReceiver) } }
-    override fun onStop() { super.onStop(); runCatching { host.stopListening() } }
-
-    private val dirty = mutableSetOf<String>()
-    private val pkgReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) {
-            i?.data?.schemeSpecificPart?.let { synchronized(dirty) { dirty += it } }
-            tick++
-        }
-    }
-
-    /** Reutiliza iconos ya cargados; solo carga lo nuevo o modificado. */
-    private fun loadApps(prev: Map<String, AppInfo>): Map<String, AppInfo> {
-        val ds = synchronized(dirty) { dirty.toSet().also { dirty.clear() } }
-        val out = LinkedHashMap<String, AppInfo>()
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        if (prev.isNotEmpty() && ds.isEmpty()) out.putAll(prev.filterKeys { !it.startsWith("sc:") }) // nada cambió
-        else packageManager.queryIntentActivities(i, PackageManager.MATCH_ALL).forEach {
-            val p = it.activityInfo.packageName
-            if (p == packageName || p in out) return@forEach
-            out[p] = prev[p]?.takeIf { _ -> p !in ds } ?: AppInfo(
-                p, it.loadLabel(packageManager).toString(), it.loadIcon(packageManager).toBitmap(128, 128).asImageBitmap(),
-                runCatching { packageManager.getPackageInfo(p, 0).firstInstallTime }.getOrDefault(0L))
-        }
-        // Accesos directos fijados (Chrome, Firefox, Kiwi…): solo si somos el launcher predeterminado.
-        runCatching {
-            val la = getSystemService(LauncherApps::class.java)
-            val q = LauncherApps.ShortcutQuery().setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
-            la.getShortcuts(q, android.os.Process.myUserHandle())?.forEach { si ->
-                val key = "sc:${si.getPackage()}|${si.id}"
-                val ic = prev[key]?.icon ?: la.getShortcutIconDrawable(si, 0)?.toBitmap(128, 128)?.asImageBitmap() ?: return@forEach
-                out[key] = AppInfo(key, (si.shortLabel ?: si.longLabel ?: "").toString(), ic)
-            }
-        }
-        return out
-    }
+    override fun onResume() { super.onResume(); AppRepo.refresh() }
+    override fun onDestroy() { super.onDestroy(); runCatching { host.stopListening() } }
 }
 
 @Composable
@@ -258,152 +228,11 @@ fun App(s: LauncherState, apps: Map<String, AppInfo>) {
     val showDrawer = s.drawerOpen || !s.homeEnabled
     BackHandler(showDrawer && s.homeEnabled) { s.drawerOpen = false }
     Box(Modifier.fillMaxSize()) {
-        if (s.homeEnabled && !s.drawerOpen) HomeScreen(s, apps)
+        // El Home sigue creado (solo invisible) para que volver sea instantáneo.
+        if (s.homeEnabled) Box(Modifier.graphicsLayer { alpha = if (s.drawerOpen) 0f else 1f }) { HomeScreen(s, apps) }
         AnimatedVisibility(showDrawer, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-            Box(Modifier.fillMaxSize()) { Drawer(s, apps) }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { Drawer(s, apps) }
         }
-    }
-}
-
-// ───────────── HOME ─────────────
-@Composable
-fun HomeScreen(s: LauncherState, apps: Map<String, AppInfo>) {
-    val ctx = LocalContext.current
-    var dlg by remember { mutableStateOf<Dlg?>(null) }
-    val pages = s.home
-    val pager = rememberPagerState { pages.size }
-    Box(Modifier.fillMaxSize().background(Color(0x44000000)).pointerInput(Unit) {
-        var total = 0f
-        detectVerticalDragGestures(
-            onDragStart = { total = 0f },
-            onDragEnd = { if (total < -100f) s.drawerOpen = true },
-            onVerticalDrag = { _, dy -> total += dy },
-        )
-    }) {
-        HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
-            val pg = pages[i]
-            Column(Modifier.fillMaxSize().pointerInput(pg.id) { detectTapGestures(onLongPress = { dlg = Dlg.Widgets(pg.id) }) }
-                    .statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.size(48.dp))
-                    Text(pg.name, Modifier.weight(1f), color = Color.White, fontSize = 30.sp, textAlign = TextAlign.Center,
-                        fontFamily = Fonts.get(ctx, pg.font), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton({ s.edit = !s.edit }) { Icon(if (s.edit) Icons.Default.Check else Icons.Default.Edit, "Editar", tint = Color.White) }
-                }
-                if (s.edit) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TextButton({ dlg = Dlg.Pick(pg.id) }) { Text("+ Apps") }
-                    TextButton({ dlg = Dlg.Widgets(pg.id) }) { Text("+ Widget") }
-                    TextButton({ dlg = Dlg.Rename(pg.id, pg.name) }) { Text("Título") }
-                    TextButton({ dlg = Dlg.Settings(pg.id) }) { Text("Ajustes") }
-                    TextButton({ s.saveHome(s.home + Group(name = "Página ${s.home.size + 1}", rows = 5, size = 56)) }) { Text("+ Página") }
-                    if (pages.size > 1) TextButton({ s.saveHome(s.home - pg) }) { Text("Borrar") }
-                }
-                pg.widgets.forEach { e -> key(e) { WidgetView(e, pg, s) } }
-                Box(Modifier.weight(1f).padding(top = 8.dp)) { HomeGrid(pg, s, apps) }
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (pages.size > 1) Row {
-                        repeat(pages.size) {
-                            Box(Modifier.padding(3.dp).size(6.dp).clip(CircleShape)
-                                .background(if (it == pager.currentPage) Color.White else Color.White.copy(.3f)))
-                        }
-                    }
-                    Text("⌃ Desliza hacia arriba para abrir el cajón", color = Color.White.copy(.5f), fontSize = 11.sp)
-                }
-            }
-        }
-    }
-    DialogHost(dlg, { dlg = null }, s, apps)
-}
-
-@Composable
-fun HomeGrid(pg: Group, s: LauncherState, apps: Map<String, AppInfo>) {
-    val list = pg.apps.mapNotNull { apps[it] }.take(pg.cols * pg.rows)
-    Column(Modifier.fillMaxSize()) {
-        repeat(pg.rows) { r ->
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                repeat(pg.cols) { c ->
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        list.getOrNull(r * pg.cols + c)?.let { a ->
-                            Cell(a, pg.size, { p -> s.upd(pg.id) { it.copy(apps = it.apps - p) } }, null,
-                                { p, d -> s.upd(pg.id) { it.copy(apps = it.apps.moved(p, d)) } }, null,
-                                onDrop = { p, dx, dy ->
-                                    val vis = list.map { it.pkg }
-                                    val from = vis.indexOf(p)
-                                    val x = from % pg.cols + 0.5f + dx
-                                    val page = s.home.indexOfFirst { it.id == pg.id }
-                                    if (from >= 0) {
-                                        if (x < 0.25f || x > pg.cols - 0.25f) s.moveToPage(p, page, if (x < 0.25f) page - 1 else page + 1)
-                                        else {
-                                            val to = (from + Math.round(dx) + Math.round(dy) * pg.cols).coerceIn(0, vis.size - 1)
-                                            val v = vis.toMutableList().also { it.removeAt(from); it.add(to, p) }
-                                            s.upd(pg.id) { q -> q.copy(apps = v + q.apps.filter { it !in v }) }
-                                        }
-                                    }
-                                })
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun WidgetView(entry: String, pg: Group, s: LauncherState) {
-    if (entry.startsWith("p|")) { PendingWidget(entry, pg, s); return }
-    val ctx = LocalContext.current
-    val parts = entry.split(":")
-    val id = parts[0].toIntOrNull() ?: return
-    val h = parts.getOrNull(1)?.toIntOrNull() ?: 120
-    val maxW = LocalConfiguration.current.screenWidthDp - 32
-    val w = (parts.getOrNull(2)?.toIntOrNull() ?: 0).let { if (it <= 0) maxW else it.coerceAtMost(maxW) }
-    val info = remember(id) { AppWidgetManager.getInstance(ctx).getAppWidgetInfo(id) }
-    fun resize(dh: Int, dw: Int) {
-        val nh = (h + dh).coerceIn(60, 700); val nw = (w + dw).coerceIn(100, maxW)
-        s.upd(pg.id) { p -> p.copy(widgets = p.widgets.map { if (it == entry) "$id:$nh:${if (nw >= maxW) 0 else nw}" else it }) }
-    }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (s.edit) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Menu, "Arrastrar", tint = Color.White, modifier = Modifier.padding(8.dp).pointerInput(entry) {
-                var acc = 0f
-                val th = 100.dp.toPx()
-                detectDragGestures(onDragStart = { acc = 0f }) { c, d ->
-                    c.consume(); acc += d.y
-                    if (acc > th) { s.upd(pg.id) { it.copy(widgets = it.widgets.moved(entry, 1)) }; acc = 0f }
-                    else if (acc < -th) { s.upd(pg.id) { it.copy(widgets = it.widgets.moved(entry, -1)) }; acc = 0f }
-                }
-            })
-            Text("${w}×${h}dp", color = Color.White.copy(.7f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-            MiniBtn(Icons.Default.KeyboardArrowLeft) { resize(0, -40) }
-            MiniBtn(Icons.Default.KeyboardArrowRight) { resize(0, 40) }
-            MiniBtn(Icons.Default.KeyboardArrowUp) { resize(40, 0) }
-            MiniBtn(Icons.Default.KeyboardArrowDown) { resize(-40, 0) }
-            MiniBtn(Icons.Default.Delete) {
-                runCatching { WidgetBridge.host.deleteAppWidgetId(id) }
-                s.upd(pg.id) { p -> p.copy(widgets = p.widgets - entry) }
-            }
-        }
-        if (info == null) Text("Widget no disponible", color = Color.White.copy(.5f))
-        else AndroidView(
-            factory = { c -> WidgetBridge.host.createView(c, id, info) },
-            update = { v -> v.updateAppWidgetSize(null, w, h, w, h) },
-            modifier = Modifier.width(w.dp).height(h.dp),
-        )
-    }
-}
-
-@Composable
-fun PendingWidget(entry: String, pg: Group, s: LauncherState) {
-    val ctx = LocalContext.current
-    val info = remember(entry) {
-        val cn = ComponentName.unflattenFromString(entry.split("|")[1])
-        AppWidgetManager.getInstance(ctx).installedProviders.find { it.provider == cn }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ if (info != null) WidgetBridge.add(info, pg.id, entry) }, Modifier.weight(1f)) {
-            Text(if (info != null) "↻ Restaurar widget: ${info.loadLabel(ctx.packageManager)}" else "Instala la app del widget para restaurarlo")
-        }
-        MiniBtn(Icons.Default.Close) { s.upd(pg.id) { it.copy(widgets = it.widgets - entry) } }
     }
 }
 
@@ -479,6 +308,18 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
     var confirmImport by remember { mutableStateOf(false) }
     var lost by remember { mutableStateOf(emptyList<String>()) }
     var opened by remember { mutableStateOf<String?>(null) }
+    var titleFonts by remember { mutableStateOf(false) }
+    var allFonts by remember { mutableStateOf(false) }
+    val pull = remember(s) {
+        object : NestedScrollConnection {
+            var acc = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                acc = if (available.y > 0f && consumed.y == 0f) acc + available.y else 0f
+                if (acc > 180f && s.homeEnabled) { acc = 0f; s.drawerOpen = false }
+                return Offset.Zero
+            }
+        }
+    }
     val exp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             val ok = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(s.exportJson(apps.values.filter { a -> a.pkg.startsWith("sc:") }.associate { a -> a.pkg to a.label }).toByteArray()) } }.isSuccess
@@ -512,14 +353,15 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
     }
     Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
         LazyColumn(
-            Modifier.fillMaxSize().statusBarsPadding(),
+            Modifier.fillMaxSize().statusBarsPadding().nestedScroll(pull),
             contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (s.homeEnabled) IconButton({ s.drawerOpen = false }) { Icon(Icons.Default.KeyboardArrowDown, "Inicio", tint = Color.White) }
-                    Text("Mis grupos", fontSize = 26.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    Text("Mis grupos", fontSize = 26.sp, color = Color.White, fontFamily = Fonts.get(ctx, s.titleFont),
+                        modifier = Modifier.weight(1f).clickable { titleFonts = true })
                     if (s.edit) FilledTonalIconButton({ dlg = Dlg.NewGroup }) { Icon(Icons.Default.Add, "Nuevo grupo") }
                     IconButton({ s.edit = !s.edit }) { Icon(if (s.edit) Icons.Default.Check else Icons.Default.Edit, "Editar", tint = Color.White) }
                     Box {
@@ -532,6 +374,7 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
                             DropdownMenuItem({ Text(if (s.homeEnabled) "Desactivar pantalla Home" else "Activar pantalla Home") }, { menu = false; s.toggleHome() })
                             DropdownMenuItem({ Text("Vista: ${listOf("Tarjetas", "Portadas", "Lista")[s.view]} ⇄") }, { menu = false; opened = null; s.pickView((s.view + 1) % 3) })
                             DropdownMenuItem({ Text(if (s.alpha) "Orden: Alfabético ⇄" else "Orden: Manual ⇄") }, { menu = false; s.toggleAlpha() })
+                            DropdownMenuItem({ Text("Tipografía de todas las tarjetas…") }, { menu = false; allFonts = true })
                             DropdownMenuItem({ Text("Exportar respaldo…") }, { menu = false; exp.launch("GroupLauncher-respaldo.json") })
                             DropdownMenuItem({ Text("Importar respaldo…") }, { menu = false; confirmImport = true })
                             DropdownMenuItem({ Text("Launcher predeterminado…") }, { menu = false; openHomeSettings(ctx) })
@@ -566,7 +409,11 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
             }
             else if (s.view == 1 && openG != null) item {
                 Column {
-                    TextButton({ opened = null }) { Text("← Portadas") }
+                    FilledTonalButton({ opened = null }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Portadas")
+                    }
                     GroupCard(openG, s.groups.indexOf(openG), s, apps, onDlg = { dlg = it })
                 }
             }
@@ -579,21 +426,23 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
             else items(ordered, key = { it.id }) { g -> GroupCard(g, s.groups.indexOf(g), s, apps, onDlg = { dlg = it }) }
             if (ungrouped.isNotEmpty()) item {
                 val u = s.ung
+                CompositionLocalProvider(LocalFg provides fg(u.color)) {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xCC000000L or u.color)).padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (selecting) {
-                            Text("${sel.size} seleccionadas", color = Color.White, modifier = Modifier.weight(1f))
+                            Text("${sel.size} seleccionadas", color = LocalFg.current, modifier = Modifier.weight(1f))
                             TextButton({ sel = ungrouped.map { it.pkg }.toSet() }) { Text("Todas") }
                             TextButton({ if (sel.isNotEmpty()) dlg = Dlg.AddTo(sel.toList()) }) { Text("Añadir…") }
-                            IconButton({ selecting = false; sel = emptySet() }) { Icon(Icons.Default.Close, "Cancelar", tint = Color.White) }
+                            IconButton({ selecting = false; sel = emptySet() }) { Icon(Icons.Default.Close, "Cancelar", tint = LocalFg.current) }
                         } else {
-                            Text("Sin grupo", fontSize = 20.sp, color = Color.White, fontFamily = Fonts.get(ctx, u.font), modifier = Modifier.weight(1f))
+                            Text("Sin grupo", fontSize = 20.sp, color = LocalFg.current, fontFamily = Fonts.get(ctx, u.font), modifier = Modifier.weight(1f))
                             MiniBtn(Icons.Default.Settings) { dlg = Dlg.Settings(u.id) }
                         }
                     }
-                    Text("Mantén pulsada una app para añadirla o seleccionar varias", fontSize = 12.sp, color = Color.White.copy(.6f))
+                    Text("Mantén pulsada una app para añadirla o seleccionar varias", fontSize = 12.sp, color = LocalFg.current.copy(.6f))
                     Spacer(Modifier.height(8.dp))
                     AppGrid(ungrouped.map { it.pkg }, u, apps, sel = selObj, onAdd = { dlg = Dlg.AddTo(listOf(it)) })
+                }
                 }
             }
         }
@@ -607,16 +456,24 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
         text = { Text("Se reemplazarán tus grupos, subgrupos y páginas del Home actuales por los del archivo.") },
         confirmButton = { TextButton({ confirmImport = false; imp.launch(arrayOf("application/json", "*/*")) }) { Text("Elegir archivo") } },
         dismissButton = { TextButton({ confirmImport = false }) { Text("Cancelar") } })
+    if (titleFonts) FontDialog(s.titleFont, { titleFonts = false }) { s.pickTitleFont(it) }
+    if (allFonts) FontDialog(-1, { allFonts = false }) { f -> s.set(s.groups.map { it.copy(font = f) }); s.saveUng(s.ung.copy(font = f)) }
     DialogHost(dlg, { dlg = null }, s, apps) { selecting = false; sel = emptySet() }
 }
 
 @Composable
 fun GroupCard(g: Group, idx: Int, s: LauncherState, apps: Map<String, AppInfo>, onDlg: (Dlg) -> Unit) {
+    CompositionLocalProvider(LocalFg provides fg(g.color)) { GroupCardBody(g, idx, s, apps, onDlg) }
+}
+
+@Composable
+fun GroupCardBody(g: Group, idx: Int, s: LauncherState, apps: Map<String, AppInfo>, onDlg: (Dlg) -> Unit) {
     val ctx = LocalContext.current
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xCC000000L or g.color)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(g.name, fontSize = 20.sp, color = Color.White, fontFamily = Fonts.get(ctx, g.font),
+            Text(g.name, fontSize = 20.sp, color = LocalFg.current, fontFamily = Fonts.get(ctx, g.font),
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NotifDot(g)
             if (s.edit) {
                 if (!s.alpha) {
                     MiniBtn(Icons.Default.KeyboardArrowUp) { s.move(idx, -1) }
@@ -642,8 +499,8 @@ fun SubSection(sub: Group, parent: Group, s: LauncherState, apps: Map<String, Ap
     val open = sub.id !in s.collapsed
     Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x22FFFFFF)).padding(10.dp)) {
         Row(Modifier.clickable { s.toggleCollapsed(sub.id) }, verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, null, tint = Color.White.copy(.7f))
-            Text(sub.name, color = Color.White.copy(.9f), fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp, null, tint = LocalFg.current.copy(.7f))
+            Text(sub.name, color = LocalFg.current.copy(.9f), fontSize = 15.sp, modifier = Modifier.weight(1f))
             if (s.edit) {
                 MiniBtn(Icons.Default.Add) { onDlg(Dlg.Pick(sub.id)) }
                 MiniBtn(Icons.Default.Edit) { onDlg(Dlg.Rename(sub.id, sub.name)) }
@@ -659,7 +516,7 @@ fun SubSection(sub: Group, parent: Group, s: LauncherState, apps: Map<String, Ap
 
 @Composable
 fun MiniBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) =
-    IconButton(onClick, Modifier.size(36.dp)) { Icon(icon, null, tint = Color.White.copy(.85f), modifier = Modifier.size(20.dp)) }
+    IconButton(onClick, Modifier.size(36.dp)) { Icon(icon, null, tint = LocalFg.current.copy(.85f), modifier = Modifier.size(20.dp)) }
 
 /** Cuadrícula paginada: cols × rows por página, deslizable horizontalmente. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -669,7 +526,7 @@ fun AppGrid(
     onAdd: ((String) -> Unit)? = null, onMove: ((String, Int) -> Unit)? = null, onRemove: ((String) -> Unit)? = null,
 ) {
     val list = remember(pkgs, apps) { pkgs.mapNotNull { apps[it] } }
-    if (list.isEmpty()) { Text("Vacío", color = Color.White.copy(.5f), fontSize = 13.sp); return }
+    if (list.isEmpty()) { Text("Vacío", color = LocalFg.current.copy(.5f), fontSize = 13.sp); return }
     val pages = list.chunked(cfg.cols * cfg.rows)
     val pager = rememberPagerState { pages.size }
     val cellH = (cfg.size + 30).dp
@@ -686,7 +543,7 @@ fun AppGrid(
     if (pages.size > 1) Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.Center) {
         repeat(pages.size) {
             Box(Modifier.padding(3.dp).size(6.dp).clip(CircleShape)
-                .background(if (it == pager.currentPage) Color.White else Color.White.copy(.3f)))
+                .background(if (it == pager.currentPage) LocalFg.current else LocalFg.current.copy(.3f)))
         }
     }
 }
@@ -751,7 +608,7 @@ fun Cell(
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
         }
-        Text(a.label, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(a.label, color = LocalFg.current, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         DropdownMenu(menu, { menu = false }) {
             if (onMove != null) {
                 DropdownMenuItem({ Text("◀ Mover atrás") }, { menu = false; onMove(a.pkg, -1) })
@@ -787,7 +644,11 @@ fun DialogHost(d: Dlg?, close: () -> Unit, s: LauncherState, apps: Map<String, A
                 modifier = Modifier.fillMaxWidth(0.94f),
                 properties = DialogProperties(usePlatformDefaultWidth = false),
                 title = { Text("Apps en ${g.name}") },
-                confirmButton = { TextButton({ s.upd(g.id) { it.copy(apps = sel) }; close() }) { Text("Guardar") } },
+                confirmButton = { TextButton({ s.upd(g.id) { p ->
+                    if (s.home.none { it.id == p.id }) p.copy(apps = sel)
+                    else p.copy(apps = sel.filter { it.isNotEmpty() && it !in p.apps }
+                        .fold(p.apps.map { if (it in sel) it else "" }) { l, a -> l.filled(a) })
+                }; close() }) { Text("Guardar") } },
                 dismissButton = { TextButton(close) { Text("Cancelar") } },
                 text = {
                     Column {
@@ -901,7 +762,8 @@ fun Cover(g: Group, big: Boolean, m: Modifier, onClick: () -> Unit) {
             .background(Color(0xCC000000L or g.color)).clickable(onClick = onClick).padding(horizontal = 16.dp),
         contentAlignment = if (big) Alignment.Center else Alignment.CenterStart,
     ) {
-        Text(g.name, color = Color.White, fontSize = if (big) 26.sp else 18.sp, maxLines = 2,
+        Text(g.name, color = fg(g.color), fontSize = if (big) 26.sp else 18.sp, maxLines = 2,
             textAlign = if (big) TextAlign.Center else TextAlign.Start, fontFamily = Fonts.get(ctx, g.font))
+        Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp)) { NotifDot(g) }
     }
 }

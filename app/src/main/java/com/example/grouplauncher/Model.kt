@@ -34,6 +34,23 @@ fun JSONObject.toGroup(): Group = Group(
     optJSONArray("widgets")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
 )
 
+fun List<String>.without(p: String) = map { if (it == p) "" else it }.dropLastWhile { it.isEmpty() }
+fun List<String>.filled(p: String): List<String> {
+    val i = indexOf("")
+    return if (i < 0) this + p else toMutableList().also { it[i] = p }
+}
+/** Coloca p en la casilla; si estaba ocupada, intercambia. */
+fun List<String>.placed(p: String, slot: Int): List<String> {
+    val l = toMutableList()
+    val from = l.indexOf(p)
+    while (l.size <= slot) l.add("")
+    val other = l[slot]
+    l[slot] = p
+    if (from >= 0 && from != slot) l[from] = other
+    val r = if (from < 0 && other.isNotEmpty()) l.filled(other) else l
+    return r.dropLastWhile { it.isEmpty() }
+}
+
 class LauncherState(private val ctx: Context) {
     companion object {
         private var inst: LauncherState? = null
@@ -66,8 +83,8 @@ class LauncherState(private val ctx: Context) {
     /** Añade un atajo (o app) a la primera página del Home con espacio libre. */
     fun addToHome(key: String) {
         if (home.any { key in it.apps }) return
-        val i = home.indexOfFirst { it.apps.size < it.cols * it.rows }.coerceAtLeast(0)
-        saveHome(home.mapIndexed { k, p -> if (k == i) p.copy(apps = p.apps + key) else p })
+        val i = home.indexOfFirst { it.apps.count { a -> a.isNotEmpty() } < it.cols * it.rows }.coerceAtLeast(0)
+        saveHome(home.mapIndexed { k, p -> if (k == i) p.copy(apps = p.apps.filled(key)) else p })
     }
     /** Migración completa (v2). Los widgets se guardan por proveedor y tamaño: "p|componente|alto|ancho". */
     fun exportJson(shortcuts: Map<String, String>): String {
@@ -82,7 +99,7 @@ class LauncherState(private val ctx: Context) {
             }).toJson()
         }
         return JSONObject().put("v", 2).put("groups", JSONArray(groups.map { it.toJson() })).put("home", JSONArray(pages))
-            .put("ung", ung.toJson()).put("homeOn", homeEnabled).put("view", view).put("alpha", alpha)
+            .put("ung", ung.toJson()).put("homeOn", homeEnabled).put("view", view).put("titleFont", titleFont).put("alpha", alpha)
             .put("collapsed", JSONArray(collapsed.toList()))
             .put("seen", JSONArray(prefs.getStringSet("seen", emptySet())!!.toList()))
             .put("shortcuts", JSONObject(shortcuts)).toString(2)
@@ -107,6 +124,7 @@ class LauncherState(private val ctx: Context) {
         if (o.optBoolean("homeOn", homeEnabled) != homeEnabled) toggleHome()
         if (o.optBoolean("alpha", alpha) != alpha) toggleAlpha()
         pickView(o.optInt("view", view).coerceIn(0, 2))
+        pickTitleFont(o.optInt("titleFont", titleFont))
         collapsed = col
         prefs.edit().putStringSet("collapsed", col).putStringSet("seen", seen).apply()
         sc
@@ -128,13 +146,15 @@ class LauncherState(private val ctx: Context) {
         collapsed = if (id in collapsed) collapsed - id else collapsed + id
         prefs.edit().putStringSet("collapsed", collapsed).apply()
     }
-    fun moveToPage(pkg: String, from: Int, to: Int) {
-        if (from < 0 || to < 0) return
+    var titleFont by mutableIntStateOf(prefs.getInt("titleFont", 0))
+        private set
+    fun pickTitleFont(i: Int) { titleFont = i; prefs.edit().putInt("titleFont", i).apply() }
+    fun dropApp(pkg: String, fromId: String, to: Int, slot: Int) {
         val l = home.toMutableList()
-        if (to >= l.size) l.add(Group(name = "Página ${l.size + 1}", rows = 5, size = 56))
-        l[from] = l[from].copy(apps = l[from].apps - pkg)
-        val t = l[to]
-        l[to] = t.copy(apps = (t.apps - pkg).toMutableList().also { it.add(minOf(it.size, t.cols * t.rows - 1), pkg) })
+        val f = l.indexOfFirst { it.id == fromId }
+        if (f < 0 || to !in l.indices) return
+        if (f != to) l[f] = l[f].copy(apps = l[f].apps.without(pkg))
+        l[to] = l[to].copy(apps = l[to].apps.placed(pkg, slot))
         saveHome(l)
     }
 
