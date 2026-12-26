@@ -99,7 +99,7 @@ class LauncherState(private val ctx: Context) {
             }).toJson()
         }
         return JSONObject().put("v", 2).put("groups", JSONArray(groups.map { it.toJson() })).put("home", JSONArray(pages))
-            .put("ung", ung.toJson()).put("homeOn", homeEnabled).put("view", view).put("titleFont", titleFont).put("alpha", alpha)
+            .put("ung", ung.toJson()).put("homeOn", homeEnabled).put("view", view).put("titleFont", titleFont).put("labelFont", labelFont).put("coverCols", coverCols).put("folderCols", folderCols).put("alpha", alpha)
             .put("collapsed", JSONArray(collapsed.toList()))
             .put("seen", JSONArray(prefs.getStringSet("seen", emptySet())!!.toList()))
             .put("shortcuts", JSONObject(shortcuts)).toString(2)
@@ -123,7 +123,10 @@ class LauncherState(private val ctx: Context) {
         })
         if (o.optBoolean("homeOn", homeEnabled) != homeEnabled) toggleHome()
         if (o.optBoolean("alpha", alpha) != alpha) toggleAlpha()
-        pickView(o.optInt("view", view).coerceIn(0, 2))
+        pickView(o.optInt("view", view).coerceIn(0, 3))
+        pickLabelFont(o.optInt("labelFont", labelFont))
+        pickCols(1, o.optInt("coverCols", coverCols))
+        pickCols(3, o.optInt("folderCols", folderCols))
         pickTitleFont(o.optInt("titleFont", titleFont))
         collapsed = col
         prefs.edit().putStringSet("collapsed", col).putStringSet("seen", seen).apply()
@@ -148,6 +151,18 @@ class LauncherState(private val ctx: Context) {
     }
     var titleFont by mutableIntStateOf(prefs.getInt("titleFont", 0))
         private set
+    var labelFont by mutableIntStateOf(prefs.getInt("labelFont", 0))
+        private set
+    var coverCols by mutableIntStateOf(prefs.getInt("coverCols", 2))
+        private set
+    var folderCols by mutableIntStateOf(prefs.getInt("folderCols", 4))
+        private set
+    fun pickLabelFont(i: Int) { labelFont = i; prefs.edit().putInt("labelFont", i).apply() }
+    fun pickCols(view: Int, n: Int) {
+        val v = n.coerceIn(1, 6)
+        if (view == 1) { coverCols = v; prefs.edit().putInt("coverCols", v).apply() }
+        else { folderCols = v; prefs.edit().putInt("folderCols", v).apply() }
+    }
     fun pickTitleFont(i: Int) { titleFont = i; prefs.edit().putInt("titleFont", i).apply() }
     fun dropApp(pkg: String, fromId: String, to: Int, slot: Int) {
         val l = home.toMutableList()

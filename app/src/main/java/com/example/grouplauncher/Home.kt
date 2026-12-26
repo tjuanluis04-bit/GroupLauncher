@@ -39,6 +39,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -236,6 +239,7 @@ fun HomeScreen(s: LauncherState, apps: Map<String, AppInfo>) {
                 "Agregar apps" to { dlg = Dlg.Pick(pg.id) })
             "app" -> Options(apps[appMenu]?.label ?: "App", close,
                 "Quitar de Home" to { s.upd(pg.id) { it.copy(apps = it.apps.without(appMenu)) } },
+                "Desinstalar" to { if (!appMenu.startsWith("sc:")) uninstall(ctx, appMenu) },
                 "Info de la app" to {
                     if (!appMenu.startsWith("sc:")) ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$appMenu")))
                 })
@@ -270,11 +274,15 @@ fun FontDialog(current: Int, close: () -> Unit, pick: (Int) -> Unit) {
 
 @Composable
 fun Dot(n: Int) {
-    if (n > 0) Box(
-        Modifier.defaultMinSize(18.dp, 18.dp).clip(CircleShape).background(Color(0xFFE53935)).padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(if (n > 99) "99+" else "$n", color = Color.White, fontSize = 10.sp) }
+    if (n > 0) Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        Image(painterResource(R.drawable.badge_notif), null, Modifier.fillMaxSize())
+        Text(if (n > 99) "99+" else "$n", color = Color.White, fontWeight = FontWeight.Black,
+            fontSize = if (n > 99) 8.sp else if (n > 9) 10.sp else 12.sp, lineHeight = 12.sp, maxLines = 1)
+    }
 }
+
+/** Tipografía de los nombres bajo los iconos. */
+val LocalLabelFont = compositionLocalOf<FontFamily> { FontFamily.Default }
 
 /** Notificaciones de todas las apps de un grupo y sus subgrupos. */
 @Composable
@@ -287,7 +295,7 @@ fun HomeIcon(a: AppInfo, size: Int) {
             Image(a.icon, a.label, Modifier.size(size.dp))
             Box(Modifier.align(Alignment.TopEnd)) { Dot(Badges.counts[a.pkg] ?: 0) }
         }
-        Text(a.label, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(a.label, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = LocalLabelFont.current)
     }
 }
 

@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.content.SharedPreferences
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
@@ -213,7 +216,7 @@ class MainActivity : ComponentActivity() {
         runCatching { host.startListening() } // una sola vez: volver al launcher no recarga los widgets
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8))) {
-                App(state, AppRepo.apps)
+                CompositionLocalProvider(LocalLabelFont provides Fonts.get(this@MainActivity, state.labelFont)) { App(state, AppRepo.apps) }
             }
         }
     }
@@ -310,6 +313,8 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
     var opened by remember { mutableStateOf<String?>(null) }
     var titleFonts by remember { mutableStateOf(false) }
     var allFonts by remember { mutableStateOf(false) }
+    var labelFonts by remember { mutableStateOf(false) }
+    var colsDialog by remember { mutableStateOf(false) }
     val pull = remember(s) {
         object : NestedScrollConnection {
             var acc = 0f
@@ -372,9 +377,11 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
                                 menu = false; ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                             })
                             DropdownMenuItem({ Text(if (s.homeEnabled) "Desactivar pantalla Home" else "Activar pantalla Home") }, { menu = false; s.toggleHome() })
-                            DropdownMenuItem({ Text("Vista: ${listOf("Tarjetas", "Portadas", "Lista")[s.view]} ⇄") }, { menu = false; opened = null; s.pickView((s.view + 1) % 3) })
+                            DropdownMenuItem({ Text("Vista: ${listOf("Tarjetas", "Portadas", "Lista", "Carpetas")[s.view]} ⇄") }, { menu = false; opened = null; s.pickView((s.view + 1) % 4) })
                             DropdownMenuItem({ Text(if (s.alpha) "Orden: Alfabético ⇄" else "Orden: Manual ⇄") }, { menu = false; s.toggleAlpha() })
                             DropdownMenuItem({ Text("Tipografía de todas las tarjetas…") }, { menu = false; allFonts = true })
+                            DropdownMenuItem({ Text("Tipografía de nombres de apps…") }, { menu = false; labelFonts = true })
+                            if (s.view == 1 || s.view == 3) DropdownMenuItem({ Text("Columnas…") }, { menu = false; colsDialog = true })
                             DropdownMenuItem({ Text("Exportar respaldo…") }, { menu = false; exp.launch("GroupLauncher-respaldo.json") })
                             DropdownMenuItem({ Text("Importar respaldo…") }, { menu = false; confirmImport = true })
                             DropdownMenuItem({ Text("Launcher predeterminado…") }, { menu = false; openHomeSettings(ctx) })
@@ -401,10 +408,10 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
                 Text("Sin resultados para “$query”.", color = Color.White.copy(.8f))
             }
             val openG = ordered.find { it.id == opened }
-            if (s.view == 1 && openG == null) items(ordered.chunked(2), key = { it[0].id }) { pair ->
+            if (s.view == 1 && openG == null) items(ordered.chunked(s.coverCols), key = { it[0].id }) { pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    pair.forEach { g -> Cover(g, true, Modifier.weight(1f)) { opened = g.id } }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    pair.forEach { g -> Cover(g, true, Modifier.weight(1f), s.coverCols) { opened = g.id } }
+                    repeat(s.coverCols - pair.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
             else if (s.view == 1 && openG != null) item {
@@ -415,6 +422,12 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
                         Text("Portadas")
                     }
                     GroupCard(openG, s.groups.indexOf(openG), s, apps, onDlg = { dlg = it })
+                }
+            }
+            else if (s.view == 3) items(ordered.chunked(s.folderCols), key = { it[0].id }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { g -> Folder(g, apps, Modifier.weight(1f), s.folderCols) { opened = g.id } }
+                    repeat(s.folderCols - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
             else if (s.view == 2) items(ordered, key = { it.id }) { g ->
@@ -456,6 +469,18 @@ fun Drawer(s: LauncherState, apps: Map<String, AppInfo>) {
         text = { Text("Se reemplazarán tus grupos, subgrupos y páginas del Home actuales por los del archivo.") },
         confirmButton = { TextButton({ confirmImport = false; imp.launch(arrayOf("application/json", "*/*")) }) { Text("Elegir archivo") } },
         dismissButton = { TextButton({ confirmImport = false }) { Text("Cancelar") } })
+    s.groups.find { s.view == 3 && it.id == opened }?.let { g ->
+        Dialog(onDismissRequest = { opened = null }) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                GroupCard(g, s.groups.indexOf(g), s, apps, onDlg = { dlg = it })
+            }
+        }
+    }
+    if (labelFonts) FontDialog(s.labelFont, { labelFonts = false }) { s.pickLabelFont(it) }
+    if (colsDialog) AlertDialog(onDismissRequest = { colsDialog = false },
+        confirmButton = { TextButton({ colsDialog = false }) { Text("Listo") } },
+        title = { Text("Columnas") },
+        text = { Sl("Columnas", if (s.view == 1) s.coverCols else s.folderCols, 1..6) { s.pickCols(s.view, it) } })
     if (titleFonts) FontDialog(s.titleFont, { titleFonts = false }) { s.pickTitleFont(it) }
     if (allFonts) FontDialog(-1, { allFonts = false }) { f -> s.set(s.groups.map { it.copy(font = f) }); s.saveUng(s.ung.copy(font = f)) }
     DialogHost(dlg, { dlg = null }, s, apps) { selecting = false; sel = emptySet() }
@@ -593,22 +618,16 @@ fun Cell(
     ) {
         Box {
             Image(a.icon, a.label, Modifier.size(size.dp))
-            if (sel != null && NewTracker.isNew(a)) Box(
-                Modifier.align(Alignment.TopStart).offset((-4).dp, (-4).dp).clip(RoundedCornerShape(50))
-                    .background(Color(0xFF2E7D32)).padding(horizontal = 5.dp, vertical = 1.dp),
-            ) { Text("NUEVA", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold) }
+            if (sel != null && NewTracker.isNew(a)) Image(painterResource(R.drawable.ribbon_new), "Nueva",
+                Modifier.align(Alignment.TopStart).offset((-size * 0.1f).dp, (-size * 0.1f).dp).size((size * 0.85f).dp))
             val n by remember(a.pkg) { derivedStateOf { Badges.counts[a.pkg] ?: 0 } }
-            if (n > 0) Box(
-                Modifier.align(Alignment.TopEnd).offset(6.dp, (-4).dp).defaultMinSize(18.dp, 18.dp)
-                    .clip(CircleShape).background(Color(0xFFE53935)).padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (n > 99) "99+" else "$n", color = Color.White, fontSize = 10.sp) }
+            Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-4).dp)) { Dot(n) }
             if (selecting && a.pkg in sel!!.set) Box(
                 Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape).background(Color(0xFF8AB4F8)),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp)) }
         }
-        Text(a.label, color = LocalFg.current, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(a.label, color = LocalFg.current, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, fontFamily = LocalLabelFont.current)
         DropdownMenu(menu, { menu = false }) {
             if (onMove != null) {
                 DropdownMenuItem({ Text("◀ Mover atrás") }, { menu = false; onMove(a.pkg, -1) })
@@ -617,6 +636,7 @@ fun Cell(
             if (onRemove != null) DropdownMenuItem({ Text("Quitar") }, { menu = false; onRemove(a.pkg) })
             if (onAdd != null) DropdownMenuItem({ Text("Añadir a un grupo…") }, { menu = false; onAdd(a.pkg) })
             if (sel != null) DropdownMenuItem({ Text("Seleccionar varias") }, { menu = false; sel.start(a.pkg) })
+            if (!a.pkg.startsWith("sc:")) DropdownMenuItem({ Text("Desinstalar") }, { menu = false; uninstall(ctx, a.pkg) })
             if (!a.pkg.startsWith("sc:")) DropdownMenuItem({ Text("Info de la app") }, {
                 menu = false
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.pkg}")))
@@ -682,9 +702,9 @@ fun DialogHost(d: Dlg?, close: () -> Unit, s: LauncherState, apps: Map<String, A
                 text = {
                     LazyColumn(Modifier.heightIn(max = 420.dp)) {
                         item { AddRow("＋ Crear grupo nuevo", 0) { creating = true } }
-                        s.groups.forEach { g ->
+                        s.groups.sortedBy { it.name.lowercase() }.forEach { g ->
                             item { AddRow(g.name, 0) { s.upd(g.id) { it.copy(apps = (it.apps + d.pkgs).distinct()) }; onAdded(); close() } }
-                            g.subs.forEach { sg ->
+                            g.subs.sortedBy { it.name.lowercase() }.forEach { sg ->
                                 item { AddRow("↳ ${sg.name}", 20) { s.upd(sg.id) { it.copy(apps = (it.apps + d.pkgs).distinct()) }; onAdded(); close() } }
                             }
                         }
@@ -755,15 +775,52 @@ fun AddRow(label: String, indent: Int, onClick: () -> Unit) =
 
 /** Portada grande (2 columnas) o fila compacta de un grupo. */
 @Composable
-fun Cover(g: Group, big: Boolean, m: Modifier, onClick: () -> Unit) {
+fun Cover(g: Group, big: Boolean, m: Modifier, cols: Int = 2, onClick: () -> Unit) {
     val ctx = LocalContext.current
     Box(
-        m.height(if (big) 130.dp else 56.dp).clip(RoundedCornerShape(if (big) 24.dp else 16.dp))
+        m.height(if (!big) 56.dp else if (cols >= 3) 100.dp else 130.dp).clip(RoundedCornerShape(if (big) 24.dp else 16.dp))
             .background(Color(0xCC000000L or g.color)).clickable(onClick = onClick).padding(horizontal = 16.dp),
         contentAlignment = if (big) Alignment.Center else Alignment.CenterStart,
     ) {
-        Text(g.name, color = fg(g.color), fontSize = if (big) 26.sp else 18.sp, maxLines = 2,
+        Text(g.name, color = fg(g.color), fontSize = if (!big) 18.sp else if (cols == 1) 32.sp else if (cols == 2) 26.sp else if (cols == 3) 19.sp else 14.sp, maxLines = 2,
             textAlign = if (big) TextAlign.Center else TextAlign.Start, fontFamily = Fonts.get(ctx, g.font))
         Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp)) { NotifDot(g) }
+    }
+}
+
+fun uninstall(ctx: Context, pkg: String) {
+    val flags = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).flags }.getOrDefault(0)
+    if ((flags and ApplicationInfo.FLAG_SYSTEM) != 0 && (flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0)
+        Toast.makeText(ctx, "Es una app del sistema: no se puede desinstalar", Toast.LENGTH_SHORT).show()
+    else ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")))
+}
+
+/** Vista "Carpetas": mini cuadrícula de iconos y el nombre, todo dentro de la tarjeta. */
+@Composable
+fun Folder(g: Group, apps: Map<String, AppInfo>, m: Modifier, cols: Int, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val icons = (g.apps + g.subs.flatMap { it.apps }).mapNotNull { apps[it] }.take(4)
+    val side = if (cols >= 5) 15.dp else 24.dp
+    Box(
+        m.clip(RoundedCornerShape(20.dp)).background(Color(0xCC000000L or g.color))
+            .clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 8.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0x33808080)).padding(4.dp)) {
+                repeat(2) { r ->
+                    Row {
+                        repeat(2) { c ->
+                            Box(Modifier.padding(2.dp).size(side)) {
+                                icons.getOrNull(r * 2 + c)?.let { Image(it.icon, null, Modifier.fillMaxSize()) }
+                            }
+                        }
+                    }
+                }
+            }
+            Text(g.name, color = fg(g.color), fontSize = if (cols >= 5) 10.sp else 12.sp, textAlign = TextAlign.Center,
+                maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, fontFamily = Fonts.get(ctx, g.font),
+                modifier = Modifier.padding(top = 4.dp))
+        }
+        Box(Modifier.align(Alignment.TopEnd)) { NotifDot(g) }
     }
 }
